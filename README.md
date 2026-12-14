@@ -306,6 +306,24 @@ def is_sales_drawing(file_name):
     return re.search(r"\s-\s*SALES$", stem.strip(), re.I) is not None
 
 
+# A measurement like 24"  27-5/8"  22 3/4"  30.688"  1-1/2"
+_DIM = r'\d+(?:\.\d+)?(?:[\- ]\d+/\d+|/\d+)?\s*"'
+# Two measurements joined by x - but not a mesh opening ("2" x 2" SQ ... Opening)
+_PRECUT_SIZE = re.compile(_DIM + r'\s*[xX]\s*' + _DIM + r'(?!\s*(?:SQ|OPEN))', re.I)
+
+
+def sheet_uom_from_description(description):
+    """
+    For SHT items with no U of M in the METAL list: a cut size in the
+    description (24" X 24", 27-5/8" x 36-3/4") or the word BLANK means a
+    precut piece bought EACH; otherwise it is sheet stock bought by LBS.
+    """
+    text = clean_text(description)
+    if re.search(r"\bBLANK\b", text, re.I) or _PRECUT_SIZE.search(text):
+        return "EACH"
+    return "LBS"
+
+
 def find_excel_column(headers, column_name):
     wanted = normalize_column_name(column_name)
     normalized = [normalize_column_name(h) for h in headers]
@@ -377,7 +395,12 @@ def load_uom_lookup():
 
             uom = clean_text(row[uom_column]).upper()
             if not uom:
-                uom = "LBS" if item_number.startswith(("PLA", "STR")) else "EACH"
+                if item_number.startswith(("PLA", "STR")):
+                    uom = "LBS"
+                elif item_number.startswith("SHT"):
+                    uom = ""    # decided per drawing row: see sheet_uom_from_description
+                else:
+                    uom = "EACH"
 
             if item_number in uom_lookup and uom_lookup[item_number] != uom:
                 raise Exception(
@@ -1200,6 +1223,11 @@ def read_parts_list_components(drawing_doc, uom_lookup, weight_overrides=None):
             continue
 
         uom = uom_lookup[item_number].strip().upper()
+        if not uom and item_number.startswith("SHT"):
+            uom = sheet_uom_from_description(description)
+            reason = "precut size in description" if uom == "EACH" else "sheet stock"
+            print(f"Row {row_index}: {item_number} has no U of M in the METAL list - "
+                  f"using {uom} ({reason})")
         if uom == "EACH":
             quantity = qty
         elif uom == "LBS":
